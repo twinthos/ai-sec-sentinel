@@ -1,0 +1,50 @@
+{
+  "version": "1.4.1",
+  "scan_interval_minutes": 60,
+  "alert_min_severity": 0,
+  "auto_remediate": false,
+  "allow_lockfile_upload": false,
+  "learn_from_actions": true,
+  "suppliers": [
+    "openai",
+    "anthropic",
+    "langchain",
+    "mcp",
+    "requests",
+    "flask"
+  ],
+  "news": {
+    "enabled": true,
+    "keywords": [
+      "langchain",
+      "langgraph",
+      "crewai",
+      "model context protocol",
+      "mcp",
+      "prompt injection",
+      "ai agent",
+      "ai security",
+      "supply chain",
+      "artex",
+      "storm-0940",
+      "oauth application",
+      "agentic attack",
+      "node.js",
+      "nodejs",
+      "npm",
+      "node security",
+      "node vulnerability"
+    ],
+    "sources": [
+      "https://blog.talosintelligence.com/rss/",
+      "https://krebsonsecurity.com/feed/",
+      "https://nodejs.org/en/feed/vulnerability.xml",
+      "https://www.securityweek.com/feed/"
+    ]
+  },
+  "telegram": {
+    "enabled": true
+  },
+  "webhook_url": "",
+  "webhook_platform": "slack"
+}

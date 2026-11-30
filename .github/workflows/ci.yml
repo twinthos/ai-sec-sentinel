@@ -1,0 +1,87 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c  # v6.0.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Reject tracked private files and high-confidence credentials
+        run: python tools/check_repo_exposure.py
+      - name: Verify production acceptance is opt-in, never a CI notification
+        run: |
+          bash -n tools/verify_compose_live.sh
+          if bash tools/verify_compose_live.sh; then
+            echo "ERROR: live acceptance was permitted without operator opt-in"
+            exit 1
+          fi
+      - name: Compile Python sources
+        run: python -m compileall -q .
+      - name: Run offline security regression tests
+        run: python -B -m unittest discover -s tests -v
+      - name: Test actual MCP stdio boundary against forbidden tool calls
+        run: python -m unittest discover -s tests -p 'test_mcp_reference_server.py' -v
+      - name: Test offline ARTEX-era cloud audit triage
+        run: python -m unittest discover -s tests -p 'test_defensive_event_triage.py' -v
+      - name: Verify synthetic MCP and cloud triage demo
+        run: |
+          python3 examples/proof.py > sentinel-proof.json
+          python3 -c "import json; d=json.load(open('sentinel-proof.json')); assert d['pass'] and all(d['checks'].values())"
+          python3 defensive_event_triage.py --input examples/fixtures/synthetic_cloud_events.jsonl > sentinel-triage.json
+          python3 -c "import json; d=json.load(open('sentinel-triage.json')); assert len(d['signals']) >= 2 and not d['source_identifiers_included']"
+      - name: Publish synthetic evidence artifact
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: sentinel-synthetic-evidence-${{ matrix.python }}
+          path: |
+            sentinel-proof.json
+            sentinel-triage.json
+          retention-days: 7
+      - name: Prove scoped allow/deny enforcement
+        run: python reference_adapter.py --demo
+      - name: Verify no-argument safety and local quickstart
+        run: |
+          python ai_sec_sentinel.py
+          python ai_sec_sentinel.py --quickstart
+      - name: Verify CLI metadata
+        run: python ai_sec_sentinel.py --version
+
+  container:
+    name: Container and Compose smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Validate Compose configuration
+        run: docker compose config -q
+      - name: Build container from repository
+        run: docker build -t twinthos-sentinel-ci:local .
+      - name: Verify container CLI entry
+        run: docker run --rm --entrypoint python3 twinthos-sentinel-ci:local ai_sec_sentinel.py --version
+      - name: Empty runtime must not report healthy
+        run: |
+          if docker run --rm --entrypoint python3 twinthos-sentinel-ci:local ai_sec_sentinel.py --health; then
+            echo "ERROR: an uninitialized scanner claimed healthy"
+            exit 1
+          fi
