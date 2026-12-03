@@ -77,6 +77,24 @@ class RuntimeSafetyTests(unittest.TestCase):
             saved = writer.call_args.args[0]
             self.assertEqual(saved["seen"], [])
             self.assertEqual(saved["seen_news"], [])
+            self.assertFalse(saved["last_scan_complete"])
+            self.assertNotIn("last_successful_run", saved)
+            self.assertEqual(saved["last_scan_stats"]["delivery_failures"], 2)
+
+    def test_partial_delivery_does_not_mark_alert_seen(self):
+        state = {"seen": [], "seen_news": []}
+        with patch.dict(os.environ, {"SENTINEL_DRY_RUN": "0"}), \
+             patch.object(sentinel, "load_state", return_value=state), \
+             patch.object(sentinel, "load_feedback", return_value={}), \
+             patch.object(sentinel, "save_state") as writer, \
+             patch.object(sentinel, "send_telegram", return_value=True), \
+             patch.object(sentinel, "send_webhook", return_value=False):
+            with mocked_sources()[0], mocked_sources()[1], mocked_sources()[2], mocked_sources()[3]:
+                sentinel.run_scan({"news": {"enabled": True}, "webhook_url": "https://hooks.slack.com/services/T/B/C"}, "synthetic", "synthetic")
+            saved = writer.call_args.args[0]
+            self.assertFalse(saved["last_scan_complete"])
+            self.assertEqual(saved["seen"], [])
+            self.assertEqual(saved["seen_news"], [])
 
     def test_successful_webhook_acknowledges_cve_and_news(self):
         state = {"seen": [], "seen_news": []}
