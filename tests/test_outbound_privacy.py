@@ -41,6 +41,22 @@ class OutboundPrivacyTests(unittest.TestCase):
                 self.assertNotIn('person@example.com', payload)
                 self.assertNotIn('syntheticpassword', payload)
 
+    def test_additional_credential_families_are_scrubbed(self):
+        from privacy import redact_text
+        fixtures = [
+            "github_pat_" + "A" * 45,
+            "sk-proj-" + "B" * 40,
+            "123456789:" + "C" * 35,
+            "xoxb-" + "D" * 25,
+            "https://hooks.slack.com/services/" + "fake/fake/fake",
+            "https://discord.com/api/webhooks/" + "123/fake",
+            "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nsynthetic-private-content\n-----END OPENSSH PRIVATE KEY-----",
+        ]
+        for fixture in fixtures:
+            with self.subTest(kind=fixture.split("-")[0][:4]):
+                self.assertNotIn(fixture, redact_text(fixture))
+        self.assertNotIn("synthetic-private-content", redact_text(fixtures[-1]))
+
     def test_upload_requires_boolean_consent_before_reading(self):
         with patch.object(Path, 'read_text', side_effect=AssertionError('file read')), \
              patch.object(s.requests, 'post') as post:
