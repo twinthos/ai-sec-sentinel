@@ -73,7 +73,8 @@ class RuntimeSafetyTests(unittest.TestCase):
              patch.object(sentinel, "send_telegram", return_value=False), \
              patch.object(sentinel, "send_webhook", return_value=False):
             with mocked_sources()[0], mocked_sources()[1], mocked_sources()[2], mocked_sources()[3]:
-                sentinel.run_scan({"news": {"enabled": True}, "webhook_url": "https://hooks.slack.com/services/T/B/C"})
+                with self.assertRaisesRegex(RuntimeError, "Incomplete alert delivery"):
+                    sentinel.run_scan({"news": {"enabled": True}, "webhook_url": "https://hooks.slack.com/services/T/B/C"})
             saved = writer.call_args.args[0]
             self.assertEqual(saved["seen"], [])
             self.assertEqual(saved["seen_news"], [])
@@ -90,11 +91,35 @@ class RuntimeSafetyTests(unittest.TestCase):
              patch.object(sentinel, "send_telegram", return_value=True), \
              patch.object(sentinel, "send_webhook", return_value=False):
             with mocked_sources()[0], mocked_sources()[1], mocked_sources()[2], mocked_sources()[3]:
-                sentinel.run_scan({"news": {"enabled": True}, "webhook_url": "https://hooks.slack.com/services/T/B/C"}, "synthetic", "synthetic")
+                with self.assertRaisesRegex(RuntimeError, "Incomplete alert delivery"):
+                    sentinel.run_scan({"news": {"enabled": True}, "webhook_url": "https://hooks.slack.com/services/T/B/C"}, "synthetic", "synthetic")
             saved = writer.call_args.args[0]
             self.assertFalse(saved["last_scan_complete"])
             self.assertEqual(saved["seen"], [])
             self.assertEqual(saved["seen_news"], [])
+
+    def test_upstream_failure_invalidates_recent_health_without_logging_details(self):
+        old = datetime.now(timezone.utc).isoformat()
+        state = {"last_successful_run": old, "last_scan_complete": True}
+        with patch.dict(os.environ, {"SENTINEL_DRY_RUN": "0"}), \
+             patch.object(sentinel, "load_state", return_value=state), \
+             patch.object(sentinel, "save_state") as save, \
+             patch.object(sentinel, "_run_scan", side_effect=RuntimeError("private diagnostic")):
+            with self.assertRaises(RuntimeError):
+                sentinel.run_scan({}, "synthetic", "synthetic")
+            saved = save.call_args.args[0]
+            self.assertFalse(saved["last_scan_complete"])
+            self.assertEqual(saved["last_successful_run"], old)
+            self.assertEqual(saved["last_scan_error_type"], "RuntimeError")
+            self.assertNotIn("private diagnostic", str(saved))
+
+    def test_failed_preview_does_not_modify_health(self):
+        with patch.dict(os.environ, {"SENTINEL_DRY_RUN": "1"}), \
+             patch.object(sentinel, "save_state") as save, \
+             patch.object(sentinel, "_run_scan", side_effect=RuntimeError("synthetic")):
+            with self.assertRaises(RuntimeError):
+                sentinel.run_scan({}, "synthetic", "synthetic")
+            save.assert_not_called()
 
     def test_successful_webhook_acknowledges_cve_and_news(self):
         state = {"seen": [], "seen_news": []}

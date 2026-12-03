@@ -14,6 +14,15 @@ from pathlib import Path
 
 # Patterns for secrets/credentials/PII
 SECRET_PATTERNS = [
+    (r'-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z ]+ )?PRIVATE KEY-----|$)', '[REDACTED_PRIVATE_KEY]'),
+    (r'\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}\b', '[REDACTED_GITHUB_TOKEN]'),
+    (r'\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b', '[REDACTED_API_KEY]'),
+    (r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b', '[REDACTED_AWS_KEY]'),
+    (r'\b[0-9]{8,12}:[A-Za-z0-9_-]{35}\b', '[REDACTED_TELEGRAM_TOKEN]'),
+    (r'\b(?:xox[baprs]-)[A-Za-z0-9-]{24,}\b', '[REDACTED_SLACK_TOKEN]'),
+    (r'https?://hooks\.slack(?:-gov)?\.com/services/[^\s<>"\']+', '[REDACTED_WEBHOOK]'),
+    (r'https?://(?:discord(?:app)?\.com)/api/webhooks/[^\s<>"\']+', '[REDACTED_WEBHOOK]'),
+    (r'https?://[^/\s<>"\']+:[^@\s<>"\']+@', '[REDACTED_URL_CREDENTIALS]'),
     (r'(?:api[_-]?key|apikey|secret|token|password|passwd|pwd)\s*[:=]\s*["\']?([A-Za-z0-9_\-./+=]{8,})', '[REDACTED]'),
     (r'(?:Bearer|Basic)\s+[A-Za-z0-9._\-+/=]+', '[REDACTED]'),
     (r'ghp_[A-Za-z0-9]{36,}', '[REDACTED_GITHUB_TOKEN]'),
