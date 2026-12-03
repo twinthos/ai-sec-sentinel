@@ -938,7 +938,19 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
     kev_ids = {v.get("cveID") for v in cisa_kev.get("vulnerabilities", []) if v.get("cveID")}
 
     alerts_sent = 0
+    delivery_failures = 0
+    plugin_failures = 0
     emitted_this_cycle = set()
+
+    def acknowledged(telegram_ok, webhook_ok):
+        """All configured destinations must acknowledge a live alert."""
+        nonlocal delivery_failures
+        if dry_run:
+            return telegram_ok or webhook_ok
+        ok = (not (token and chat) or telegram_ok) and (not webhook_url or webhook_ok)
+        if not ok:
+            delivery_failures += 1
+        return ok
     vulns = []
 
     # Lockfile scan
@@ -1039,7 +1051,7 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
         webhook_sent = False
         if webhook_url:
             webhook_sent = send_webhook(msg, webhook_url, config.get("webhook_platform", "slack"))
-        if telegram_sent or webhook_sent:
+        if acknowledged(telegram_sent, webhook_sent):
             emitted_this_cycle.add(raw_id)
             if not dry_run:
                 seen.add(raw_id)
@@ -1051,7 +1063,8 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
                     f"This vulnerability has a high probability of exploitation.\n"
                     f"Priority: IMMEDIATE"
                 )
-                send_telegram(epss_msg, token, chat, cve_id=raw_id)
+                if token and chat and not send_telegram(epss_msg, token, chat, cve_id=raw_id):
+                    delivery_failures += 1
         else:
             # Queue failed alert for retry - do NOT mark as seen
             print(f"  Alert failed for {raw_id}, will retry next scan")
@@ -1068,8 +1081,10 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
         mcp_path = config.get("mcp_config_path")
         if mcp_path:
             plugin_findings.extend(scan_mcp_drift(mcp_path))
-    except Exception:
-        pass
+    except Exception as exc:
+        if config.get("mcp_config_path"):
+            plugin_failures += 1
+            print(f"MCP drift check failed: {type(exc).__name__}")
     if plugin_findings:
         print(f"  Plugin findings: {len(plugin_findings)}")
 
@@ -1090,7 +1105,7 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
     # Send supplier alerts
     for entry in supplier_entries:
         raw_id = entry.get("id", "").split("#")[0].strip()
-        if raw_id in seen:
+        if raw_id in seen or raw_id in emitted_this_cycle:
             continue
         msg = f"🏢 <b>Supplier Threat Alert</b>\n\n"
         msg += f"<b>{html.escape(str(entry.get('title', 'Unknown')))}</b>\n"
@@ -1098,7 +1113,7 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
         msg += f"🔗 <a href='https://cve.now/{raw_id}'>{raw_id}</a>"
         sent = send_telegram(msg, token, chat)
         webhook_sent = send_webhook(msg, webhook_url, config.get("webhook_platform", "slack")) if webhook_url else False
-        if sent or webhook_sent:
+        if acknowledged(sent, webhook_sent):
             emitted_this_cycle.add(raw_id)
             if not dry_run:
                 seen.add(raw_id)
@@ -1133,7 +1148,7 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
         )
         delivered_telegram = send_telegram(msg, token, chat) if token and chat else False
         delivered_webhook = send_webhook(msg, webhook_url, config.get("webhook_platform", "slack")) if webhook_url else False
-        if delivered_telegram or delivered_webhook:
+        if acknowledged(delivered_telegram, delivered_webhook):
             if not dry_run:
                 seen_kev.add(cid)
             kev_updates_sent += 1
@@ -1155,7 +1170,7 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
             msg += f"🔗 {html.escape(link)}"
         sent = send_telegram(msg, token, chat)
         webhook_sent = send_webhook(msg, webhook_url, config.get("webhook_platform", "slack")) if webhook_url else False
-        if sent or webhook_sent:
+        if acknowledged(sent, webhook_sent):
             alerts_sent += 1
             if not dry_run:
                 delivered_news.add(alert["id"])
@@ -1198,7 +1213,12 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
         if os.getenv("SENTINEL_RISK_REPORT") == "1":
             send_telegram(f"<pre>{html.escape(risk_report)}</pre>", token, chat)
 
-    print(f"  {stats['feed_fetched']} fetched, {stats['new_entries']} new, {stats['ai_related']} AI-related, {alerts_sent} alerts sent, {stats['cisa_kev_hits']} CISA KEV, {stats['high_epss']} high-EPSS")
+    stats["alerts_sent"] = 0 if dry_run else alerts_sent
+    stats["alerts_previewed"] = alerts_sent if dry_run else 0
+    stats["delivery_failures"] = delivery_failures
+    stats["plugin_failures"] = plugin_failures
+    delivery_label = "alerts simulated (none sent)" if dry_run else "alerts acknowledged"
+    print(f"  {stats['feed_fetched']} fetched, {stats['new_entries']} new, {stats['ai_related']} AI-related, {alerts_sent} {delivery_label}, {delivery_failures} delivery failures, {stats['cisa_kev_hits']} CISA KEV, {stats['high_epss']} high-EPSS")
 
     # Adaptive: learn from feedback — track which CVE patterns are useful vs ignored
     if config.get("learn_from_actions"):
@@ -1223,7 +1243,7 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
 
     if not dry_run:
         state["seen"] = sorted(seen)[-500:]
-        state["last_scan_complete"] = stats["news_sources_failed"] == 0
+        state["last_scan_complete"] = not (stats["news_sources_failed"] or delivery_failures or plugin_failures)
         if state["last_scan_complete"]:
             state["last_successful_run"] = datetime.now(timezone.utc).isoformat()
         state["last_scan_stats"] = stats
@@ -1569,7 +1589,8 @@ def main():
             try:
                 run_scan(config, token, chat)
             except Exception as e:
-                print(f"Scan error: {e}", file=sys.stderr)
+                print(f"Scan error: {type(e).__name__}", file=sys.stderr)
+                # Do not expose upstream exception text (may contain credentials).
             # Event.wait wakes immediately on SIGTERM/SIGINT during the idle period.
             _shutdown.wait(args.interval * 60)
         print("Daemon stopped gracefully.")
@@ -1577,7 +1598,7 @@ def main():
         try:
             run_scan(config, token, chat)
         except (OSError, RuntimeError, ValueError, KeyError) as e:
-            print(f"SCAN FAILED: {e}", file=sys.stderr)
+            print(f"SCAN FAILED: {type(e).__name__}", file=sys.stderr)
             return 2
     return 0
 
