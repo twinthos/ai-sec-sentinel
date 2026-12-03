@@ -916,7 +916,24 @@ def _osv_lockfile_check(path: Path, content: str, ecosystem: str, strict: bool =
 
 
 def run_scan(config: dict, token: str = "", chat: str = "") -> int:
-    """Run one scan cycle, returning successfully delivered alert count."""
+    """Run a cycle; invalidate live health immediately on an incomplete scan."""
+    dry_run = os.getenv("SENTINEL_DRY_RUN") == "1"
+    try:
+        return _run_scan(config, token, chat)
+    except Exception as exc:
+        if not dry_run and ((token and chat) or config.get("webhook_url")):
+            try:
+                state = load_state()
+                state["last_scan_complete"] = False
+                state["last_scan_error_type"] = type(exc).__name__
+                save_state(state)
+            except Exception:
+                print("Failed to persist degraded health state", file=sys.stderr)
+        raise
+
+
+def _run_scan(config: dict, token: str = "", chat: str = "") -> int:
+    """Run one scan cycle, returning acknowledged or simulated alert count."""
     dry_run = os.getenv("SENTINEL_DRY_RUN") == "1"
     webhook_url = config.get("webhook_url", "")
     if not dry_run and not ((token and chat) or webhook_url):
@@ -1245,6 +1262,7 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
         state["seen"] = sorted(seen)[-500:]
         state["last_scan_complete"] = not (stats["news_sources_failed"] or delivery_failures or plugin_failures)
         if state["last_scan_complete"]:
+            state.pop("last_scan_error_type", None)
             state["last_successful_run"] = datetime.now(timezone.utc).isoformat()
         state["last_scan_stats"] = stats
         save_state(state)
@@ -1252,6 +1270,8 @@ def run_scan(config: dict, token: str = "", chat: str = "") -> int:
         print("[DRY-RUN] No notifications delivered and no alert state was changed.")
     if stats["news_sources_failed"]:
         raise RuntimeError(f"Incomplete news coverage: {stats['news_sources_failed']} of {stats['news_sources_checked']} feeds unavailable; available alerts were processed")
+    if delivery_failures or plugin_failures:
+        raise RuntimeError("Incomplete alert delivery or configured plugin check")
     return alerts_sent
 
 
@@ -1326,7 +1346,7 @@ def main():
         from datetime import datetime as _dt, timezone as _tz
         state = load_state()
         if state.get("last_scan_complete") is False:
-            print("UNHEALTHY: latest scan had incomplete source coverage")
+            print("UNHEALTHY: latest scan had incomplete coverage or delivery")
             return 2
         stamp = state.get("last_successful_run")
         if not stamp:
